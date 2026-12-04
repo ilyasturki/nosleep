@@ -13,6 +13,7 @@ Keep your Linux machine awake, from GNOME Quick Settings or the terminal.
 | Same, for a while | Stay Awake's menu | `nosleep 2h` |
 | Keep the screen on | Keep Screen On | `nosleep screen` |
 | Stop | the toggle again | `nosleep off`, `nosleep screen off` |
+| See what's on | the top-bar icon | `nosleep status` |
 
 Stay Awake still lets the screen lock. A top-bar icon shows what's on, and
 both turn off on logout.

@@ -35,45 +35,99 @@ to_seconds() {
 # stay interchangeable.
 if [ "${1:-}" = screen ]; then
   shift
-  target="screen"
   unit=nosleep-screen.service
-  unit_name=nosleep-screen
   description="Hold idle inhibitor (nosleep)"
   inhibit=(gnome-session-inhibit --inhibit=idle --app-id=nosleep
            --reason="user asked to keep the screen on")
-  label="screen "
 else
-  target="sleep"
   unit=nosleep.service
-  unit_name=nosleep
   description="Hold sleep/lid-switch inhibitor (nosleep)"
   inhibit=(systemd-inhibit --what=sleep:handle-lid-switch --mode=block
            --who=nosleep --why="user asked the machine to stay awake")
-  label=""
 fi
 
+title() {
+  if [ "$1" = nosleep-screen.service ]; then echo "Keep Screen On"; else echo "Stay Awake"; fi
+}
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  green=$'\e[32m' dim=$'\e[2m' bold=$'\e[1m' reset=$'\e[0m'
+else
+  green="" dim="" bold="" reset=""
+fi
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+  red=$'\e[31m' ereset=$'\e[0m'
+else
+  red="" ereset=""
+fi
+
+fail() {
+  local code="$1"
+  shift
+  printf '%snosleep:%s %s\n' "$red" "$ereset" "$*" >&2
+  exit "$code"
+}
+
 active() {
-  systemctl --user --quiet is-active "$unit"
+  systemctl --user --quiet is-active "${1:-$unit}"
 }
 
 # When the inner `sleep` lets go, in epoch seconds: exec start + its operand,
 # the same derivation the extension uses. Prints nothing for "infinity".
 deadline() {
   local exec start seconds operand_re='argv\[\]=[^;]* ([0-9]+) ;'
-  exec=$(systemctl --user show -P ExecStart "$unit")
+  exec=$(systemctl --user show -P ExecStart "$1")
   [[ "$exec" =~ $operand_re ]] || return 0
   seconds="${BASH_REMATCH[1]}"
-  start=$(systemctl --user show -P ExecMainStartTimestamp --timestamp=unix "$unit")
+  start=$(systemctl --user show -P ExecMainStartTimestamp --timestamp=unix "$1")
   [ -n "$start" ] || return 0
   echo $(( ${start#@} + seconds ))
 }
 
-until_suffix() {
-  local at
-  at=$(deadline)
-  if [ -n "$at" ]; then
-    echo " until $(date -d "@$at" +%H:%M)"
+until_text() {
+  local at="$1"
+  if [ "$(date -d "@$at" +%F)" = "$(date +%F)" ]; then
+    date -d "@$at" +'until %H:%M'
+  elif (( at - $(date +%s) < 6 * 86400 )); then
+    LC_ALL=C date -d "@$at" +'until %a %H:%M'
+  else
+    LC_ALL=C date -d "@$at" +'until %-d %b %H:%M'
   fi
+}
+
+row() {
+  local at state
+  if active "$1"; then
+    at=$(deadline "$1")
+    if [ -n "$at" ]; then state=$(until_text "$at"); else state=on; fi
+    printf '%s●%s %-14s  %s\n' "$green" "$reset" "$(title "$1")" "$state"
+  else
+    printf '%s○ %-14s  off%s\n' "$dim" "$(title "$1")" "$reset"
+  fi
+}
+
+usage() {
+  cat <<EOF
+Keep the machine from sleeping, or the screen from turning off.
+
+${bold}Usage${reset}
+  nosleep [screen] [on [DURATION] | off | toggle | status | DURATION]
+
+${bold}Modes${reset}
+  nosleep              Stay Awake: no suspend, lid closed too; screen still locks
+  nosleep screen       Keep Screen On: the screen never blanks or locks
+
+${bold}Examples${reset}
+  nosleep              toggle Stay Awake
+  nosleep 2h           Stay Awake for 2 hours
+  nosleep off          turn Stay Awake off
+  nosleep screen 30m   Keep Screen On for 30 minutes
+  nosleep screen off   turn Keep Screen On off
+  nosleep status       show both modes
+
+DURATION is a number followed by s, m, h or d: 90s, 30m, 1.5h, 2d.
+Both modes end on logout.
+EOF
 }
 
 start() {
@@ -84,14 +138,12 @@ start() {
   if [ "$duration" != infinity ]; then
     seconds=$(to_seconds "$duration") || seconds=0
     if [ "$seconds" -eq 0 ]; then
-      echo "nosleep: invalid duration '$duration'" >&2
-      exit 2
+      fail 2 "invalid duration '$duration' (try 30m, 2h or 1d)"
     fi
   fi
   # The screen inhibitor needs GNOME; fail clearly rather than via systemd-run
-  if [ "$target" = screen ] && ! command -v gnome-session-inhibit >/dev/null; then
-    echo "nosleep: gnome-session-inhibit not found (needs a GNOME session)" >&2
-    exit 1
+  if [ "$unit" = nosleep-screen.service ] && ! command -v gnome-session-inhibit >/dev/null; then
+    fail 1 "Keep Screen On needs gnome-session-inhibit, which comes with a GNOME session"
   fi
   # Replace any running instance so a new duration takes effect
   systemctl --user stop "$unit" 2>/dev/null || true
@@ -102,14 +154,13 @@ start() {
   # retry once.
   local attempt
   for attempt in 1 2; do
-    if systemd-run --user --quiet --collect --unit="$unit_name" \
+    if systemd-run --user --quiet --collect --unit="${unit%.service}" \
          --description="$description" \
          "${inhibit[@]}" \
          sleep "$seconds"; then
       break
     elif [ "$attempt" = 2 ]; then
-      echo "nosleep: failed to start ${label}inhibitor" >&2
-      exit 1
+      fail 1 "could not turn on $(title "$unit")"
     fi
     sleep 0.2
   done
@@ -118,45 +169,28 @@ start() {
   # printing a false "on".
   sleep 0.2
   if ! active; then
-    echo "nosleep: ${label}inhibitor failed to start (is its command available?)" >&2
-    exit 1
-  fi
-  if [ "$seconds" = infinity ]; then
-    echo "nosleep: ${label}on (until 'nosleep ${label}off')"
-  else
-    echo "nosleep: ${label}on for $duration$(until_suffix)"
+    fail 1 "$(title "$unit") stopped right after starting: is ${inhibit[0]} available here?"
   fi
 }
 
 stop() {
-  if active; then
-    systemctl --user stop "$unit"
-    echo "nosleep: ${label}off"
-  else
-    echo "nosleep: ${label}already off"
-  fi
-}
-
-status() {
-  if active; then
-    echo "nosleep: ${label}on$(until_suffix) (since $(systemctl --user show "$unit" --property=ActiveEnterTimestamp --value))"
-  else
-    echo "nosleep: ${label}off"
-  fi
+  systemctl --user stop "$unit"
 }
 
 cmd="${1:-toggle}"
 case "$cmd" in
   on) start "${2:-}" ;;
   off) stop ;;
-  status) status ;;
+  status) ;;
   toggle) if active; then stop; else start; fi ;;
+  -h | --help | help) usage; exit 0 ;;
   *)
-    if [[ "$cmd" =~ $duration_re ]]; then
+    if [[ "$cmd" =~ ^[0-9] ]]; then
       start "$cmd"
     else
-      echo "usage: nosleep [screen] [on [duration] | off | status | <duration>]   e.g. 'nosleep 2h', 'nosleep screen on'" >&2
-      exit 2
+      fail 2 "unknown command '$cmd', see 'nosleep --help'"
     fi
     ;;
 esac
+row nosleep.service
+row nosleep-screen.service
