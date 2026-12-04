@@ -37,8 +37,8 @@ if [ "${1:-}" = screen ]; then
   shift
   unit=nosleep-screen.service
   description="Hold idle inhibitor (nosleep)"
-  inhibit=(gnome-session-inhibit --inhibit=idle --app-id=nosleep
-           --reason="user asked to keep the screen on")
+  inhibit=(gnome-session-inhibit --inhibit idle --app-id nosleep
+           --reason "user asked to keep the screen on")
 else
   unit=nosleep.service
   description="Hold sleep/lid-switch inhibitor (nosleep)"

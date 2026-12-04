@@ -360,9 +360,9 @@ class NosleepIndicator extends SystemIndicator {
                 // inhibitors, not a logind idle lock.
                 command: [
                     'gnome-session-inhibit',
-                    '--inhibit=idle',
-                    '--app-id=nosleep',
-                    '--reason=user asked to keep the screen on',
+                    '--inhibit', 'idle',
+                    '--app-id', 'nosleep',
+                    '--reason', 'user asked to keep the screen on',
                 ],
             }),
         ];
